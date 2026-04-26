@@ -26,15 +26,27 @@ export default function Login() {
     setLoading(true);
     try {
       const res = await axios.post('/api/auth/login', form);
+      const accessToken = res.data.accessToken || res.data.token;
+
       if (res.data.role === 'admin') {
         localStorage.removeItem('token');
         localStorage.removeItem('client');
-        localStorage.setItem('adminToken', res.data.token);
+        localStorage.removeItem('adminRefreshToken');
+        if (!accessToken) throw new Error('Missing access token in login response');
+        localStorage.setItem('adminToken', accessToken);
+        if (res.data.refreshToken) {
+          localStorage.setItem('adminRefreshToken', res.data.refreshToken);
+        }
         toast.success('Welcome, Admin!');
         navigate('/admin');
       } else {
         localStorage.removeItem('adminToken');
-        localStorage.setItem('token', res.data.token);
+        localStorage.removeItem('refreshToken');
+        if (!accessToken) throw new Error('Missing access token in login response');
+        localStorage.setItem('token', accessToken);
+        if (res.data.refreshToken) {
+          localStorage.setItem('refreshToken', res.data.refreshToken);
+        }
         localStorage.setItem('client', JSON.stringify(res.data.client));
         toast.success('Welcome back!');
         navigate('/dashboard');

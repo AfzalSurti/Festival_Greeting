@@ -2,6 +2,7 @@
 const express = require('express');
 const jwt = require('jsonwebtoken');
 const { pool } = require('../db');
+const { validate, loginSchema, activateClientSchema, messageSchema } = require('../middleware/validate');
 require('dotenv').config();
 
 const router = express.Router();
@@ -20,7 +21,7 @@ const adminAuth = (req, res, next) => {
 };
 
 // ── Admin Login ──
-router.post('/login', (req, res) => {
+router.post('/login', validate(loginSchema), (req, res) => {
   const { email, password } = req.body;
   if (email !== process.env.ADMIN_EMAIL || password !== process.env.ADMIN_PASSWORD)
     return res.status(401).json({ error: 'Invalid admin credentials' });
@@ -48,10 +49,8 @@ router.get('/clients', adminAuth, async (req, res) => {
 });
 
 // ── Activate client ──
-router.put('/clients/:id/activate', adminAuth, async (req, res) => {
+router.put('/clients/:id/activate', validate(activateClientSchema), adminAuth, async (req, res) => {
   const { phone_number_id, access_token, whatsapp_number } = req.body;
-  if (!phone_number_id || !access_token || !whatsapp_number)
-    return res.status(400).json({ error: 'phone_number_id, access_token, whatsapp_number required' });
   try {
     const result = await pool.query(
       `UPDATE clients SET is_active=true, phone_number_id=$1, access_token=$2, whatsapp_number=$3
@@ -60,7 +59,8 @@ router.put('/clients/:id/activate', adminAuth, async (req, res) => {
     );
     res.json({ message: 'Client activated ✅', client: result.rows[0] });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    console.error('[PUT /clients/:id/activate] Error:', e.message);
+    res.status(500).json({ error: 'Failed to activate client' });
   }
 });
 
@@ -75,9 +75,8 @@ router.put('/clients/:id/deactivate', adminAuth, async (req, res) => {
 });
 
 // ── Send manual message to all contacts of a client ──
-router.post('/clients/:id/send', adminAuth, async (req, res) => {
+router.post('/clients/:id/send', validate(messageSchema), adminAuth, async (req, res) => {
   const { message } = req.body;
-  if (!message) return res.status(400).json({ error: 'message required' });
 
   try {
     const clientRes = await pool.query('SELECT * FROM clients WHERE id=$1', [req.params.id]);
@@ -110,7 +109,8 @@ router.post('/clients/:id/send', adminAuth, async (req, res) => {
     }
     res.json({ message: `Done — ${sent} sent, ${failed} failed` });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    console.error('[POST /clients/:id/send] Error:', e.message);
+    res.status(500).json({ error: 'Failed to send messages' });
   }
 });
 
