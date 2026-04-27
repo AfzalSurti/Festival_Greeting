@@ -1,12 +1,17 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import toast from 'react-hot-toast';
 
-const adminApi = () => axios.create({
-  baseURL: '/api',
-  headers: { Authorization: `Bearer ${localStorage.getItem('adminToken')}` }
-});
+const normalizePhone = (value = '') => value.replace(/\D/g, '');
+
+const getErrorMessage = (err, fallback = 'Failed') => {
+  const details = err?.response?.data?.details;
+  if (Array.isArray(details) && details.length > 0) {
+    return details.map(d => d.message).join(', ');
+  }
+  return err?.response?.data?.error || fallback;
+};
 
 const s = {
   page: { minHeight: '100vh', background: 'radial-gradient(circle at 90% 0%, #f0f6ff 0%, #edf2fb 35%, #f8f6f1 100%)' },
@@ -52,9 +57,64 @@ const s = {
 
 export default function AdminDashboard() {
   const navigate = useNavigate();
-  const http = adminApi();
+  const http = useMemo(() => {
+    const instance = axios.create({ baseURL: '/api' });
+
+    instance.interceptors.request.use((config) => {
+      const token = localStorage.getItem('adminToken');
+      if (token) {
+        config.headers.Authorization = `Bearer ${token}`;
+      }
+      return config;
+    });
+
+    instance.interceptors.response.use(
+      (response) => response,
+      async (error) => {
+        const original = error.config;
+        const status = error?.response?.status;
+
+        if (status === 401 && !original._retry) {
+          original._retry = true;
+          const refreshToken = localStorage.getItem('adminRefreshToken');
+
+          if (!refreshToken) {
+            localStorage.removeItem('adminToken');
+            localStorage.removeItem('adminRefreshToken');
+            toast.error('Admin session expired. Please login again.');
+            navigate('/login');
+            return Promise.reject(error);
+          }
+
+          try {
+            const refreshRes = await axios.post('/api/auth/refresh', { refreshToken });
+            const newAccessToken = refreshRes.data?.accessToken;
+
+            if (!newAccessToken) {
+              throw new Error('No access token returned from refresh');
+            }
+
+            localStorage.setItem('adminToken', newAccessToken);
+            original.headers.Authorization = `Bearer ${newAccessToken}`;
+            return instance(original);
+          } catch (refreshErr) {
+            localStorage.removeItem('adminToken');
+            localStorage.removeItem('adminRefreshToken');
+            toast.error('Admin session expired. Please login again.');
+            navigate('/login');
+            return Promise.reject(refreshErr);
+          }
+        }
+
+        return Promise.reject(error);
+      }
+    );
+
+    return instance;
+  }, [navigate]);
   const [clients, setClients] = useState([]);
   const [activateModal, setActivateModal] = useState(null);
+  const [credentialModalMode, setCredentialModalMode] = useState('activate');
   const [sendModal, setSendModal] = useState(null);
   const [logsModal, setLogsModal] = useState(null);
   const [logs, setLogs] = useState([]);
@@ -68,19 +128,62 @@ export default function AdminDashboard() {
     try {
       const res = await http.get('/admin/clients');
       setClients(res.data);
-    } catch { toast.error('Failed to load clients'); }
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Failed to load clients'));
+    }
   };
 
-  const activate = async () => {
-    if (!activateForm.phone_number_id || !activateForm.access_token || !activateForm.whatsapp_number)
-      return toast.error('All fields required');
+  const saveClientCredentials = async () => {
+    const isActivateMode = credentialModalMode === 'activate';
+    const cleanedWhatsappNumber = normalizePhone(activateForm.whatsapp_number);
+
     try {
-      await http.put(`/admin/clients/${activateModal.id}/activate`, activateForm);
-      toast.success(`✅ ${activateModal.business_name} activated!`);
+      if (isActivateMode) {
+        if (!activateForm.phone_number_id || !activateForm.access_token || !cleanedWhatsappNumber)
+          return toast.error('All fields required');
+
+        if (cleanedWhatsappNumber.length < 10 || cleanedWhatsappNumber.length > 15) {
+          return toast.error('WhatsApp number must be 10-15 digits');
+        }
+
+        await http.put(`/admin/clients/${activateModal.id}/activate`, {
+          ...activateForm,
+          whatsapp_number: cleanedWhatsappNumber,
+        });
+        toast.success(`✅ ${activateModal.business_name} activated!`);
+      } else {
+        const payload = {};
+
+        if (activateForm.phone_number_id?.trim()) {
+          payload.phone_number_id = activateForm.phone_number_id.trim();
+        }
+
+        if (activateForm.access_token?.trim()) {
+          payload.access_token = activateForm.access_token.trim();
+        }
+
+        if (activateForm.whatsapp_number?.trim()) {
+          if (cleanedWhatsappNumber.length < 10 || cleanedWhatsappNumber.length > 15) {
+            return toast.error('WhatsApp number must be 10-15 digits');
+          }
+          payload.whatsapp_number = cleanedWhatsappNumber;
+        }
+
+        if (Object.keys(payload).length === 0) {
+          return toast.error('Enter at least one field to update');
+        }
+
+        await http.put(`/admin/clients/${activateModal.id}/details`, payload);
+        toast.success(`✅ ${activateModal.business_name} details updated!`);
+      }
+
       setActivateModal(null);
+      setCredentialModalMode('activate');
       setActivateForm({ phone_number_id: '', access_token: '', whatsapp_number: '' });
       loadClients();
-    } catch (err) { toast.error(err.response?.data?.error || 'Failed'); }
+    } catch (err) {
+      toast.error(getErrorMessage(err, isActivateMode ? 'Failed to activate client' : 'Failed to update details'));
+    }
   };
 
   const deactivate = async (client) => {
@@ -89,7 +192,9 @@ export default function AdminDashboard() {
       await http.put(`/admin/clients/${client.id}/deactivate`);
       toast.success('Deactivated');
       loadClients();
-    } catch { toast.error('Failed'); }
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Failed to deactivate client'));
+    }
   };
 
   const sendMsg = async () => {
@@ -100,7 +205,9 @@ export default function AdminDashboard() {
       toast.success(res.data.message);
       setSendModal(null);
       setCustomMsg('');
-    } catch (err) { toast.error(err.response?.data?.error || 'Failed'); }
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Failed to send message'));
+    }
     setSending(false);
   };
 
@@ -109,10 +216,16 @@ export default function AdminDashboard() {
       const res = await http.get(`/admin/clients/${client.id}/logs`);
       setLogs(res.data);
       setLogsModal(client);
-    } catch { toast.error('Failed to load logs'); }
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Failed to load logs'));
+    }
   };
 
-  const logout = () => { localStorage.removeItem('adminToken'); navigate('/login'); };
+  const logout = () => {
+    localStorage.removeItem('adminToken');
+    localStorage.removeItem('adminRefreshToken');
+    navigate('/login');
+  };
 
   const active = clients.filter(c => c.is_active).length;
   const pending = clients.filter(c => !c.is_active).length;
@@ -180,10 +293,27 @@ export default function AdminDashboard() {
                     <div style={s.cellSub}>{new Date(c.created_at).toLocaleDateString('en-IN')}</div>
                     <div style={s.actionWrap}>
                       {!c.is_active
-                        ? <button style={s.actionBtn('#186d46')} onClick={() => { setActivateModal(c); setActivateForm({ phone_number_id: '', access_token: '', whatsapp_number: c.whatsapp_number || '' }); }}>
+                        ? <button style={s.actionBtn('#186d46')} onClick={() => {
+                            setCredentialModalMode('activate');
+                            setActivateModal(c);
+                            setActivateForm({ phone_number_id: '', access_token: '', whatsapp_number: c.whatsapp_number || '' });
+                          }}>
                             Activate
                           </button>
-                        : <button style={s.actionBtn('#b13f34')} onClick={() => deactivate(c)}>Deactivate</button>
+                        : <>
+                            <button style={s.actionBtn('#2f7b9f')} onClick={() => {
+                              setCredentialModalMode('edit');
+                              setActivateModal(c);
+                              setActivateForm({
+                                phone_number_id: c.phone_number_id || '',
+                                access_token: '',
+                                whatsapp_number: c.whatsapp_number || ''
+                              });
+                            }}>
+                              Edit Details
+                            </button>
+                            <button style={s.actionBtn('#b13f34')} onClick={() => deactivate(c)}>Deactivate</button>
+                          </>
                       }
                       <button style={s.actionBtn('#1b5277')} onClick={() => setSendModal(c)}>Send Msg</button>
                       <button style={s.actionBtn('#576b80')} onClick={() => viewLogs(c)}>Logs</button>
@@ -198,7 +328,9 @@ export default function AdminDashboard() {
       {activateModal && (
         <div style={s.modal}>
           <div style={s.modalCard}>
-            <div style={s.modalTitle}>✅ Activate: {activateModal.business_name}</div>
+            <div style={s.modalTitle}>
+              {credentialModalMode === 'activate' ? '✅ Activate' : '✏️ Edit Details'}: {activateModal.business_name}
+            </div>
             <label style={s.label}>Their WhatsApp Number (with country code)</label>
             <input style={s.input} placeholder="919876543210" value={activateForm.whatsapp_number}
               onChange={e => setActivateForm({ ...activateForm, whatsapp_number: e.target.value })} />
@@ -208,9 +340,21 @@ export default function AdminDashboard() {
             <label style={s.label}>Meta Access Token</label>
             <input style={s.input} placeholder="EAAOHpg..." value={activateForm.access_token}
               onChange={e => setActivateForm({ ...activateForm, access_token: e.target.value })} />
+            {credentialModalMode === 'edit' && (
+              <div style={{ fontSize: 12, color: '#6f7f90', marginTop: -4, marginBottom: 10 }}>
+                Leave any field unchanged if you do not want to update it.
+              </div>
+            )}
             <div style={s.modalBtns}>
-              <button style={s.saveBtn} onClick={activate}>Activate Client ✅</button>
-              <button style={s.cancelBtn} onClick={() => setActivateModal(null)}>Cancel</button>
+              <button style={s.saveBtn} onClick={saveClientCredentials}>
+                {credentialModalMode === 'activate' ? 'Activate Client ✅' : 'Save Changes ✅'}
+              </button>
+              <button style={s.cancelBtn} onClick={() => {
+                setActivateModal(null);
+                setCredentialModalMode('activate');
+              }}>
+                Cancel
+              </button>
             </div>
           </div>
         </div>

@@ -89,6 +89,17 @@ const activateClientSchema = Joi.object({
   })
 });
 
+// Admin update client credential schema (partial updates allowed)
+const updateClientCredentialsSchema = Joi.object({
+  phone_number_id: Joi.string().min(1).optional(),
+  access_token: Joi.string().min(1).optional(),
+  whatsapp_number: Joi.string().pattern(/^[0-9]{10,15}$/).optional().messages({
+    'string.pattern.base': 'WhatsApp number must be 10-15 digits'
+  })
+}).or('phone_number_id', 'access_token', 'whatsapp_number').messages({
+  'object.missing': 'Provide at least one field to update'
+});
+
 module.exports = {
   validate,
   registerSchema,
@@ -96,5 +107,6 @@ module.exports = {
   contactSchema,
   bulkContactsSchema,
   messageSchema,
-  activateClientSchema
+  activateClientSchema,
+  updateClientCredentialsSchema
 };

@@ -122,7 +122,8 @@ router.post('/refresh', async (req, res) => {
     }
 
     // Generate new access token
-    const { type, exp, ...payload } = decoded;
+    // Remove JWT metadata fields from decoded payload so jsonwebtoken can set fresh timestamps.
+    const { type, exp, iat, nbf, jti, ...payload } = decoded;
     const newAccessToken = generateAccessToken(payload);
 
     res.json({ accessToken: newAccessToken, expiresIn: ACCESS_TOKEN_EXPIRY });

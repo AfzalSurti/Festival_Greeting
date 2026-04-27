@@ -2,7 +2,13 @@
 const express = require('express');
 const jwt = require('jsonwebtoken');
 const { pool } = require('../db');
-const { validate, loginSchema, activateClientSchema, messageSchema } = require('../middleware/validate');
+const {
+  validate,
+  loginSchema,
+  activateClientSchema,
+  updateClientCredentialsSchema,
+  messageSchema
+} = require('../middleware/validate');
 require('dotenv').config();
 
 const router = express.Router();
@@ -61,6 +67,32 @@ router.put('/clients/:id/activate', validate(activateClientSchema), adminAuth, a
   } catch (e) {
     console.error('[PUT /clients/:id/activate] Error:', e.message);
     res.status(500).json({ error: 'Failed to activate client' });
+  }
+});
+
+// ── Edit client activation details ──
+router.put('/clients/:id/details', validate(updateClientCredentialsSchema), adminAuth, async (req, res) => {
+  const { phone_number_id, access_token, whatsapp_number } = req.body;
+
+  try {
+    const result = await pool.query(
+      `UPDATE clients
+       SET phone_number_id = COALESCE($1, phone_number_id),
+           access_token = COALESCE($2, access_token),
+           whatsapp_number = COALESCE($3, whatsapp_number)
+       WHERE id = $4
+       RETURNING id, business_name, email, is_active, whatsapp_number, phone_number_id`,
+      [phone_number_id || null, access_token || null, whatsapp_number || null, req.params.id]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Client not found' });
+    }
+
+    res.json({ message: 'Client details updated ✅', client: result.rows[0] });
+  } catch (e) {
+    console.error('[PUT /clients/:id/details] Error:', e.message);
+    res.status(500).json({ error: 'Failed to update client details' });
   }
 });
 
